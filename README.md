@@ -10,9 +10,9 @@ https://github.com/user-attachments/assets/a88e449c-8f1d-46a5-9816-0f97e071c460
 
 ## 🌟 Featured In
 
-This project has been featured and mentioned in various publications and resources:
+This project has been featured and mentioned in these publications and resources:
 
-- [Claude Code Best Practices article](https://www.anthropic.com/engineering/claude-code-best-practices#:~:text=Write%20code%2C%20screenshot%20result%2C%20iterate) - Anthropic's engineering blog showcasing best practices
+- [Claude Code Best Practices article (original version, April 2025)](https://web.archive.org/web/20250423140621/https://www.anthropic.com/engineering/claude-code-best-practices) - Anthropic's engineering blog showcasing best practices
 - [React Native Newsletter Issue 187](https://us3.campaign-archive.com/?u=78d9e37a94fa0b522939163d4&id=656ed2c2cf#:~:text=iOS%20Simulator%20MCP%20Server) - Featured in the most popular React Native community newsletter
 - [Mobile Automation Newsletter - #56](https://testableapple.com/newsletter/56/#:~:text=iOS-,iOS%20Simulator%20MCP,-%F0%9F%8E%99%EF%B8%8F%20Joshua%20Yoes) - Featured a long running newsletter about mobile testing and automation resources
 - [punkeye/awesome-mcp-server listing](https://github.com/punkpeye/awesome-mcp-servers) - Listed in one of the most popular curated awesome MCP servers collection

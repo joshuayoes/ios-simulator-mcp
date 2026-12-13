@@ -453,6 +453,9 @@ const SIMCTL_PASTEBOARD_ENV = { LC_ALL: "en_US.UTF-8" };
 /** Button labels of the "Allow Paste" choice in iOS's paste permission prompt. */
 const ALLOW_PASTE_LABELS = ["Allow Paste", "Autoriser le collage"];
 
+/** fb-idb is too old for an option that paste mode needs. */
+class IdbTooOldForPasteError extends Error {}
+
 /** Runs an idb command that needs a recent fb-idb, with an upgrade hint for older ones. */
 async function idbForPaste(...args: string[]) {
   try {
@@ -460,7 +463,7 @@ async function idbForPaste(...args: string[]) {
   } catch (error) {
     const { message } = toError(error);
     if (/unrecognized arguments|invalid choice/.test(message)) {
-      throw new Error(
+      throw new IdbTooOldForPasteError(
         `idb is too old for method "paste": upgrade to fb-idb 1.5.1+ (\`uv tool install --python 3.12 fb-idb@latest\`) or use method "type". ${message}`,
       );
     }
@@ -882,6 +885,174 @@ async function pasteText(
   return warnings;
 }
 
+/**
+ * Whether `idb ui text` types on the simulator's own hardware keyboard layout (fb-idb and
+ * idb_companion 1.8.0+), rather than as US keys.
+ */
+type LayoutTyping =
+  "supported" | "client-too-old" | "companion-too-old" | "disabled" | "unknown";
+
+const LAYOUT_PROBE_NAME = "__ios_simulator_mcp_probe__";
+/** Unsupported results are re-probed after this, so upgrading idb mid-session is picked up. */
+const LAYOUT_PROBE_RETRY_MS = 60_000;
+const layoutProbes = new Map<string, { result: Promise<LayoutTyping> }>();
+
+/**
+ * Asks idb to type on a layout no runtime has. Every idb fails before typing anything, and how
+ * it fails tells the versions apart: a 1.8.0 companion names the missing layout, a 1.8.0 client
+ * with an older companion refuses layouts (and would silently type US keys without one), and an
+ * older client rejects the option.
+ */
+async function probeLayoutTyping(udid: string): Promise<LayoutTyping> {
+  try {
+    await idb(
+      "ui",
+      "text",
+      "--udid",
+      udid,
+      "--layout",
+      LAYOUT_PROBE_NAME,
+      "--",
+      "x",
+    );
+    return "unknown";
+  } catch (error) {
+    const { message } = toError(error);
+    if (/no hardware keyboard layout named/.test(message)) return "supported";
+    if (/does not support typing on a keyboard layout/.test(message))
+      return "companion-too-old";
+    if (/unrecognized arguments/.test(message)) return "client-too-old";
+    return "unknown";
+  }
+}
+
+function layoutTyping(udid: string): Promise<LayoutTyping> {
+  if (process.env.IOS_SIMULATOR_MCP_LAYOUT_TYPING === "off")
+    return Promise.resolve("disabled");
+  const cached = layoutProbes.get(udid);
+  if (cached) return cached.result;
+  const result = probeLayoutTyping(udid);
+  layoutProbes.set(udid, { result });
+  // "unknown" may be a passing failure, so it is not kept; unsupported results are kept briefly.
+  result.then((value) => {
+    if (value === "supported") return;
+    const delay = value === "unknown" ? 0 : LAYOUT_PROBE_RETRY_MS;
+    setTimeout(() => {
+      if (layoutProbes.get(udid)?.result === result) layoutProbes.delete(udid);
+    }, delay).unref();
+  });
+  return result;
+}
+
+const UPGRADE_IDB_HINT =
+  "Upgrade fb-idb and idb-companion to 1.8.0+ (see the troubleshooting guide), then run `idb kill` so the old companion stops serving the simulator.";
+
+const isPrintableAscii = (text: string) => /^[\x20-\x7E]+$/.test(text);
+
+/** Types with `idb ui text`: on the simulator's layout when supported, else as US keys. */
+async function typeText(udid: string, text: string) {
+  const { stderr } = await idb(
+    "ui",
+    "text",
+    "--udid",
+    udid,
+    // When passing user-provided values to a command, it's crucial to use `--`
+    // to separate the command's options from positional arguments.
+    // This prevents the shell from misinterpreting the arguments as options.
+    "--",
+    text,
+  );
+  if (stderr) throw new Error(stderr);
+}
+
+/** The layout has no key for a character; idb then types nothing. */
+const isUntypableCharacter = (error: unknown) =>
+  /Cannot type the character at offset/.test(toError(error).message);
+
+/**
+ * A final character typed with a dead key (é as Option-E then E on US, ñ or ^ on French) is often
+ * lost by `idb ui text` 1.8.0 (most runs on iOS 26.2, some on 27.2), while one earlier in the text
+ * is kept. Text that may end in one is pasted, which reads the field back.
+ */
+const mayEndWithDeadKey = (text: string) =>
+  /(?:[^\x20-\x7E]|[\^`~'"])$/u.test(text);
+
+type TypeMethod = "auto" | "type" | "paste";
+
+/** Types or pastes the text and says which path ran. */
+async function inputText(
+  udid: string,
+  text: string,
+  method: TypeMethod,
+  replace: boolean,
+): Promise<{ path: string; warnings: string[] }> {
+  if (method === "paste") {
+    return {
+      path: "pasted",
+      warnings: await pasteText(udid, text, replace),
+    };
+  }
+
+  const support = await layoutTyping(udid);
+  const onLayout = support === "supported";
+  const typedPath = onLayout
+    ? "typed on the simulator's hardware keyboard layout"
+    : "typed as US keyboard keys";
+
+  if (method === "type") {
+    if (!onLayout && !isPrintableAscii(text)) {
+      throw new Error(
+        `This idb types US keys only, so method "type" needs printable ASCII text. Use method "auto" or "paste", or: ${UPGRADE_IDB_HINT}`,
+      );
+    }
+    if (replace) await clearFocusedField(udid);
+    await typeText(udid, text);
+    return { path: typedPath, warnings: [] };
+  }
+
+  // method "auto"
+  if (onLayout && mayEndWithDeadKey(text)) {
+    return {
+      path: "pasted: typing can drop a final accented or non-ASCII character",
+      warnings: await pasteText(udid, text, replace),
+    };
+  }
+  if (onLayout) {
+    if (replace) await clearFocusedField(udid);
+    try {
+      await typeText(udid, text);
+      return { path: typedPath, warnings: [] };
+    } catch (error) {
+      if (!isUntypableCharacter(error)) throw error;
+      const reason = toError(error).message.match(
+        /Cannot type the character at offset \d+[^\n.]*/,
+      )?.[0];
+      const warnings = await pasteText(udid, text, false);
+      return {
+        path: "pasted",
+        warnings: [
+          `${reason ?? "The keyboard layout cannot type this text"}, so it was pasted instead (nothing had been typed).`,
+          ...warnings,
+        ],
+      };
+    }
+  }
+
+  if (isPrintableAscii(text)) {
+    if (replace) await clearFocusedField(udid);
+    await typeText(udid, text);
+    return { path: typedPath, warnings: [] };
+  }
+  try {
+    return { path: "pasted", warnings: await pasteText(udid, text, replace) };
+  } catch (error) {
+    if (!(error instanceof IdbTooOldForPasteError)) throw error;
+    throw new Error(
+      `This text is not printable ASCII, which this idb can neither type on the keyboard layout nor paste. ${UPGRADE_IDB_HINT}`,
+    );
+  }
+}
+
 if (!isToolFiltered("ui_type")) {
   server.registerTool(
     "ui_type",
@@ -898,35 +1069,24 @@ if (!isToolFiltered("ui_type")) {
             ),
           text: z.string().max(500).describe("Text to input"),
           method: z
-            .enum(["type", "paste"])
-            .default("type")
+            .enum(["auto", "type", "paste"])
+            .default("auto")
             .describe(
-              '"type" (default): presses keys as on a US keyboard; printable ASCII only. "paste": use when the keyboard layout is not US (e.g. AZERTY, where "type" types wrong characters) or the text is non-ASCII; pastes into the focused field (tap it first), ~2-20 s',
+              '"auto" (default): types on the simulator\'s keyboard layout with idb 1.8.0+ (any layout, e.g. AZERTY), pasting what the layout has no key for (emoji, CJK); with older idb, types printable ASCII as US keys and pastes other text. "type": key presses only, never pastes. "paste": pastes into the focused field (tap it first), ~2-20 s; use it with older idb when the layout is not US, and with Japanese, Chinese or Korean input modes',
             ),
           replace: z
             .boolean()
             .default(false)
             .describe(
-              'Paste only: clear the focused field first, e.g. after "type" produced wrong characters',
+              "Clear the focused field first (tap it first), e.g. after a call produced wrong characters",
             ),
         })
-        .superRefine(({ text, method, replace }, ctx) => {
-          if (replace && method === "type") {
-            ctx.addIssue({
-              code: "custom",
-              path: ["replace"],
-              message: 'replace only works with method "paste"',
-            });
-          }
-          const valid = method === "type" ? /^[\x20-\x7E]+$/ : /^[^\r\n]+$/;
-          if (!valid.test(text)) {
+        .superRefine(({ text }, ctx) => {
+          if (!/^[^\r\n]+$/.test(text)) {
             ctx.addIssue({
               code: "custom",
               path: ["text"],
-              message:
-                method === "type"
-                  ? 'Must be printable ASCII without newlines; use method "paste" for other text or non-US keyboard layouts'
-                  : "Must be non-empty, without newlines",
+              message: "Must be non-empty, without newlines",
             });
           }
         }),
@@ -940,39 +1100,23 @@ if (!isToolFiltered("ui_type")) {
       try {
         const actualUdid = await getBootedDeviceId(udid);
 
-        if (method === "paste") {
-          const warnings = await pasteText(actualUdid, text, replace);
-          return {
-            isError: false,
-            content: [
-              {
-                type: "text",
-                text: [
-                  "Typed successfully",
-                  ...warnings.map((w) => `Warning: ${w}`),
-                ].join("\n"),
-              },
-            ],
-          };
-        }
-
-        const { stderr } = await idb(
-          "ui",
-          "text",
-          "--udid",
+        const { path: ran, warnings } = await inputText(
           actualUdid,
-          // When passing user-provided values to a command, it's crucial to use `--`
-          // to separate the command's options from positional arguments.
-          // This prevents the shell from misinterpreting the arguments as options.
-          "--",
           text,
+          method,
+          replace,
         );
-
-        if (stderr) throw new Error(stderr);
-
         return {
           isError: false,
-          content: [{ type: "text", text: "Typed successfully" }],
+          content: [
+            {
+              type: "text",
+              text: [
+                `Typed successfully (${ran})`,
+                ...warnings.map((w) => `Warning: ${w}`),
+              ].join("\n"),
+            },
+          ],
         };
       } catch (error) {
         return {

@@ -36,14 +36,25 @@ A pass is: every call returns without `isError`, the taps land where the
 find/describe steps said they would, and the screenshot/video artifacts exist
 and show the run. Anything else is a finding — file it.
 
-## Non-US keyboard scenario (ui_type method "paste")
+## Non-US keyboard scenario (ui_type)
 
-1. With the simulator booted and Simulator.app showing it (booting or reconnecting resets the keyboard list), add a French AZERTY keyboard: `xcrun simctl spawn <udid> defaults write -g AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic" "emoji@sw=Emoji" "fr_FR@sw=AZERTY;hw=French"`.
-2. In a text field (e.g. Settings search), tap the globe key until `xcrun simctl spawn <udid> defaults read com.apple.keyboard.preferences KeyboardLastUsed` shows `fr_FR@sw=AZERTY;hw=French` (dismiss any keyboard intro sheet first), then terminate and relaunch the app so it picks up the layout.
-3. Call `ui_type` with `text: "mobiletest@example.com"` and the default method; confirm via `ui_describe_all` that the field shows the wrong characters (`,obiletest2exq,ple:co,`).
-4. Call `ui_type` again with `method: "paste"` and `replace: true`; confirm the field contains exactly `mobiletest@example.com`. Clear the field (e.g. its clear button) and paste `"café déjà vu"` the same way without `replace`.
-5. Open Safari, tap the address bar, and call `ui_type` with `text: "http://localhost:8081"` and `method: "paste"`; confirm the address bar contains exactly that text: the "Allow Paste" prompt is accepted automatically, or, on simulators that cannot show it (seen on iOS 27.2), the text is pasted through the field's edit menu. Repeat in a text field of a web page.
-6. Restore the keyboards: `xcrun simctl spawn <udid> defaults write -g AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic" "emoji@sw=Emoji"`.
+Needs idb 1.8.0+ (both `fb-idb` and `idb_companion`; see [TROUBLESHOOTING.md](TROUBLESHOOTING.md#getting-idb-180-typing-on-any-keyboard-layout)) for steps 2-6, and a test page with text and password fields (any page you serve to the simulator, e.g. at `http://localhost:8000`). Compare text as Unicode NFC.
+
+1. Set the simulator to French AZERTY (the three settings the keyboard goes by), then relaunch Safari so it picks up the layout:
+   ```sh
+   xcrun simctl spawn <udid> defaults write -g AppleKeyboards -array "fr_FR@sw=AZERTY-French;hw=French"
+   xcrun simctl spawn <udid> defaults write -g AppleKeyboardsExpanded -int 1
+   xcrun simctl spawn <udid> defaults write com.apple.keyboard.preferences KeyboardLastUsed -string "fr_FR@sw=AZERTY-French;hw=French"
+   xcrun simctl terminate <udid> com.apple.mobilesafari
+   ```
+2. Open the test page with `open_url`, tap its text field, and call `ui_type` with `text: "mobiletest@example.com azerty AZERTY 0123456789 €ê ñ^ ok"` and no method. Confirm the response says `typed on the simulator's hardware keyboard layout` and the field holds exactly that text.
+3. Call `ui_type` with `text: "Voilà le café"` and `replace: true`: the response says `pasted: typing can drop a final accented or non-ASCII character`, and the field holds exactly that text.
+4. Call `ui_type` with `text: "Launch 🚀 now"` and `replace: true`: the response says `pasted` with a warning that the layout cannot type the character at offset 7, and the field holds exactly that text. Then `method: "type"` with `"no 🚀"` and `replace: true` fails with "Cannot type the character at offset 3", leaving the field empty.
+5. Repeat step 2 on German QWERTZ (`de_DE@sw=QWERTZ-German;hw=German`) with `"Grüße aus Köln: Straße 42, ÄÖÜ äöü ß @ € yz ZY"`, and on US (`en_US@sw=QWERTY;hw=Automatic`) with 500 characters of ASCII and with `"S3cr3t!Pass#2026"` in the password field (check its length). With Japanese Kana (`ja_JP-Kana@sw=Kana;hw=Automatic`), `"こんにちは世界"` is pasted.
+6. Repeat step 2 in a native field (e.g. Spotlight's, from the home screen's Search button), and confirm the text there with a screenshot.
+7. Version skew, each followed by `idb kill`: with a 1.8.0 client and an older companion (`IDB_COMPANION_PATH` in the server's env), and with an older client (`IOS_SIMULATOR_MCP_IDB_PATH`), `"crème brûlée €"` is `pasted` and ASCII is `typed as US keyboard keys`; with the older client, `method: "type"` and non-ASCII fails before typing. With `IOS_SIMULATOR_MCP_LAYOUT_TYPING=off`, ASCII is `typed as US keyboard keys`.
+8. Paste fallback without idb 1.8.0: open Safari, tap the address bar, and call `ui_type` with `text: "http://localhost:8081"` and `method: "paste"`; confirm the address bar contains exactly that text: the "Allow Paste" prompt is accepted automatically, or, on simulators that cannot show it (seen on iOS 27.2), the text is pasted through the field's edit menu.
+9. Restore the keyboards: `xcrun simctl spawn <udid> defaults write -g AppleKeyboards -array "en_US@sw=QWERTY;hw=Automatic" "emoji@sw=Emoji"` and `xcrun simctl spawn <udid> defaults write com.apple.keyboard.preferences KeyboardLastUsed -string "en_US@sw=QWERTY;hw=Automatic"`.
 
 ## App lifecycle scenario (terminate_app, open_url, list_apps)
 

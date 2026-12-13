@@ -17,11 +17,11 @@ IDB has two parts: `idb_companion` (a native binary, installed with Homebrew) an
 
 1. Install the companion. Homebrew 7 refuses formulae from third-party taps until you trust them, hence the `brew trust` step:
    ```sh
-   brew tap facebook/fb
-   brew trust --formula facebook/fb/idb-companion
+   brew tap meta/fb
+   brew trust --formula meta/fb/idb-companion
    brew install idb-companion
    ```
-   If you already have it, run `brew upgrade idb-companion`, then `idb kill` so the old companion process stops serving your simulators. Old companions (e.g. 1.1.8) break `ui_type` with `method: "paste"`.
+   If you already have it, run `brew upgrade idb-companion`, then `idb kill` so the old companion process stops serving your simulators. Old companions (e.g. 1.1.8) break `ui_type` with `method: "paste"`. (The tap was `facebook/fb` before GitHub renamed the organization to `meta`.)
 2. Install the client with [uv](https://docs.astral.sh/uv/), which keeps it in its own environment:
    ```sh
    brew install uv
@@ -31,6 +31,25 @@ IDB has two parts: `idb_companion` (a native binary, installed with Homebrew) an
    ```sh
    idb list-targets
    ```
+
+### Getting idb 1.8.0 (typing on any keyboard layout)
+
+`ui_type` types on the simulator's keyboard layout (AZERTY, QWERTZ, …) only when **both** `fb-idb` and `idb_companion` are 1.8.0 or later. As of December 2026, 1.8.0 is published only on the [v1.8.0 GitHub release](https://github.com/meta/idb/releases/tag/v1.8.0): PyPI and the `meta/fb` tap still offer 1.7.x. Until they catch up (then `uv tool upgrade fb-idb` and `brew upgrade idb-companion` are enough), install it from the release (Apple silicon):
+
+1. The client:
+   ```sh
+   uv tool install --python 3.12 --force https://github.com/meta/idb/releases/download/v1.8.0/fb_idb-1.8.0-py3-none-any.whl
+   ```
+2. The companion, checked against its published checksum:
+   ```sh
+   mkdir -p ~/.local/share/idb-companion-1.8.0 && cd ~/.local/share/idb-companion-1.8.0
+   curl -fLO https://github.com/meta/idb/releases/download/v1.8.0/idb-companion.macos-arm64.tar.gz
+   curl -fLO https://github.com/meta/idb/releases/download/v1.8.0/idb-companion.macos-arm64.tar.gz.sha256
+   shasum -a 256 -c idb-companion.macos-arm64.tar.gz.sha256 && tar -xzf idb-companion.macos-arm64.tar.gz
+   ```
+3. Point the client at it by adding `"IDB_COMPANION_PATH": "/Users/<you>/.local/share/idb-companion-1.8.0/idb_companion"` to the server's `env` in your MCP configuration (the `idb` client reads it when it starts a companion), then run `idb kill` so the old companion stops serving your simulators.
+
+The `ui_type` response says which path ran: `typed on the simulator's hardware keyboard layout` means both parts are 1.8.0.
 
 Homebrew's Python refuses `pip install --user fb-idb` with `error: externally-managed-environment` (PEP 668), so use uv as above or pip with a Python you manage yourself (asdf below).
 
@@ -84,10 +103,27 @@ Some simulator runtimes (seen on iOS 27.2) cannot show iOS's "Allow Paste" promp
   sqlite3 ~/Library/Developer/CoreSimulator/Devices/<udid>/data/Library/TCC/TCC.db \
     "UPDATE access SET auth_value=2 WHERE service='kTCCServicePasteboard' AND client='<bundle id>'; SELECT changes()"
   ```
-- Or use the default `method: "type"` when the text is printable ASCII and the keyboard layout is US.
+- Or upgrade to idb 1.8.0 ([above](#getting-idb-180-typing-on-any-keyboard-layout)): the default `method: "auto"` then types most text instead of pasting it.
 
 ### `ui_type` with `method: "paste"` says the simulator clipboard did not take the text
 The simulator pasteboard can get stuck: `xcrun simctl pbcopy` succeeds but the clipboard keeps its old content. Reboot the simulator, then run `idb kill`. This was seen while Xcode's Device Hub was open and showing a different simulator, and rebooting alone did not help then: quit Device Hub (or have it show this simulator) before rebooting.
+
+### `ui_type` types the wrong characters on a non-US keyboard
+For example `mobiletest@example.com` arrives as `,obiletest2exq,ple:co,` on French AZERTY. If the response says `typed as US keyboard keys`, your idb is older than 1.8.0 (or `IOS_SIMULATOR_MCP_LAYOUT_TYPING` is `off`), so text is typed as US key positions:
+- Upgrade both parts of idb to 1.8.0 ([above](#getting-idb-180-typing-on-any-keyboard-layout)), then run `idb kill`.
+- Or use `method: "paste"`, with `replace: true` to replace what was typed wrong.
+
+If the response says `typed on the simulator's hardware keyboard layout` and the characters are still wrong, the app was launched before the keyboard changed: an app types on the layout it was launched with. Relaunch it (`terminate_app`, then `launch_app`). With Japanese, Chinese or Korean input modes, the input method rewrites typed keys; use `method: "paste"`.
+
+### `ui_type` says `typed as US keyboard keys` although `idb` is 1.8.0
+The `fb-idb` client is new but the `idb_companion` serving the simulator is older. That client then types US keys without any error, so the server checks and falls back to US keys and pasting. Check both parts:
+- `uv tool list` (or `pip show fb-idb`) for the client, and the companion that `IDB_COMPANION_PATH`, or else `which idb_companion`, points to.
+- Upgrade the companion, then run `idb kill`: a companion that is already running keeps serving the simulator until it stops. The server checks again a minute later, so it need not be restarted.
+
+With a 1.8.0 companion and an older client, the result is the same and the fix is to upgrade the client.
+
+### `ui_type` with `method: "type"` loses the last character
+idb 1.8.0 often drops a final character typed with a dead key (`é` on a US layout, `ñ` or `^` on French), most of the time on iOS 26.2 and sometimes on iOS 27.2. A character typed with a dead key earlier in the text is kept. The default `method: "auto"` pastes text that ends in such a character; with `method: "type"`, retype the last character or use `"auto"`.
 
 ### Simulator UI Not Responding
 - Restart the simulator and try again.

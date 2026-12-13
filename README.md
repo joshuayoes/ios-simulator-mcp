@@ -86,21 +86,32 @@ This project has been featured and mentioned in these publications and resources
   udid?: string;
   /**
    * Text to input
-   * Format: up to 500 characters; ASCII printable characters only (method "type")
+   * Format: 1 to 500 characters, no newlines
    */
   text: string;
   /**
-   * "type" (default) or "paste"
+   * "auto" (default), "type" or "paste"
    */
-  method?: "type" | "paste";
+  method?: "auto" | "type" | "paste";
   /**
-   * Method "paste" only: clear the focused field first (default false)
+   * Clear the focused field first (default false)
    */
   replace?: boolean;
 }
 ```
 
-`method: "type"` (the default) presses keys as on a US keyboard, so on other layouts such as French AZERTY it types the wrong characters (`mobiletest@example.com` becomes `,obiletest2exq,ple:co,`). Use `method: "paste"` for non-US keyboard layouts or non-ASCII text; it takes a few seconds per call instead of about 230 ms: about 2 s (about 5 s with `replace: true`) when iOS doesn't ask to allow pasting, and up to about 11 s when it does (seen on iOS 26.5 and 27). Tap the text field first: the text is pasted into the focused field through the simulator pasteboard, iOS's "Allow Paste" prompt is tapped for you, and the field is read back to confirm (for secure fields, only the length). Some simulator runtimes (seen on iOS 27.2) cannot show that prompt, so Cmd+V pastes nothing; the text is then pasted with the Paste item of the field's edit menu, which takes about 8 to 13 s per call (longer when it fails) and, where the Menu key opens no edit menu (web fields), taps the end of the field's first line, with a warning when the text then did not land at the end. The previous pasteboard text is restored afterwards (non-text content such as an image is not), unless the prompt is still on screen when the call gives up; then the text stays on the pasteboard and the error tells you to tap the allow button instead of retrying. `replace: true` clears the field first (e.g. after `"type"` produced wrong characters). Paste mode rejects empty text and newlines. It needs fb-idb 1.5.1+ and a recent idb_companion (1.1.8 lacks `--api axbridge`, so every paste fails with "No focused text field found"; `brew upgrade idb-companion`, then `idb kill`).
+`method: "auto"` (the default) picks how to enter the text and says in its response which path ran (`typed on the simulator's hardware keyboard layout`, `typed as US keyboard keys`, or `pasted`):
+
+- **With idb 1.8.0+** (both `fb-idb` and `idb_companion`), it types on the simulator's own hardware keyboard layout, so French AZERTY, German QWERTZ and other layouts get the right characters, including accents (about 0.5 s for 500 characters). Characters the layout has no key for (emoji, CJK) are pasted instead, with a warning; idb types nothing in that case, so nothing is entered twice. Text that ends in a non-ASCII character, or in `` ^ ` ~ ' " ``, is pasted too: idb 1.8.0 often drops a final character typed with a dead key (`é` as Option-E then E on a US layout, `ñ` or `^` on French), while it keeps one earlier in the text.
+- **With older idb**, it types printable ASCII as US keys and pastes other text. On a non-US layout the US keys type the wrong characters (`mobiletest@example.com` becomes `,obiletest2exq,ple:co,` on French AZERTY), so use `method: "paste"` there, or upgrade idb.
+
+The server tells the two apart by asking idb to type on a keyboard layout that does not exist (`idb ui text --layout __ios_simulator_mcp_probe__`), which fails before typing anything, once per simulator (again after a minute while it finds older idb, so an upgrade is picked up without restarting the server). Set `IOS_SIMULATOR_MCP_LAYOUT_TYPING=off` to skip that and always behave as with older idb. Input modes with an input method editor (Japanese, Chinese, Korean) turn key presses into composed text, so typing there can lose or change characters (`konnichiwa 123` typed nothing on Japanese Kana): use `method: "paste"` for them. An app types on the keyboard layout it was launched with, so after changing the simulator's keyboards, relaunch the app.
+
+`method: "type"` only presses keys and never pastes: on the simulator's layout with idb 1.8.0+ (failing for characters the layout has no key for), else as US keys for printable ASCII only.
+
+`method: "paste"` always pastes; it takes a few seconds per call instead of about half a second: about 2 s (about 5 s with `replace: true`) when iOS doesn't ask to allow pasting, and up to about 11 s when it does (seen on iOS 26.5 and 27). Tap the text field first: the text is pasted into the focused field through the simulator pasteboard, iOS's "Allow Paste" prompt is tapped for you, and the field is read back to confirm (for secure fields, only the length). Some simulator runtimes (seen on iOS 27.2) cannot show that prompt, so Cmd+V pastes nothing; the text is then pasted with the Paste item of the field's edit menu, which takes about 8 to 13 s per call (longer when it fails) and, where the Menu key opens no edit menu (web fields), taps the end of the field's first line, with a warning when the text then did not land at the end. The previous pasteboard text is restored afterwards (non-text content such as an image is not), unless the prompt is still on screen when the call gives up; then the text stays on the pasteboard and the error tells you to tap the allow button instead of retrying. Pasting needs fb-idb 1.5.1+ and a recent idb_companion (1.1.8 lacks `--api axbridge`, so every paste fails with "No focused text field found"; upgrade it, then `idb kill`).
+
+`replace: true` clears the focused field before entering the text, with any method (e.g. after a call produced wrong characters); like pasting, it needs the field to be focused and readable. Every method rejects empty text and newlines.
 
 ### `ui_swipe`
 
@@ -467,7 +478,7 @@ UI tools (`ui_describe_all`, `ui_tap`, `ui_view`, …) to validate it.
 - Node.js 20 or later
 - macOS (as iOS simulators are only available on macOS)
 - [Xcode](https://developer.apple.com/xcode/resources/) and iOS simulators installed
-- Facebook [IDB](https://fbidb.io/) tool: the `idb_companion` binary plus the `fb-idb` Python client. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#2-installing-idb) for install steps, and [`ui_type`](#ui_type) for the versions `method: "paste"` needs
+- Facebook [IDB](https://fbidb.io/) tool: the `idb_companion` binary plus the `fb-idb` Python client. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#2-installing-idb) for install steps, and [`ui_type`](#ui_type) for what each version supports (typing on any keyboard layout needs 1.8.0+ of both parts)
 
 ## Installation
 
@@ -583,6 +594,7 @@ Claude Code CLI can manage MCP servers using the `claude mcp` commands or by edi
 | `IOS_SIMULATOR_MCP_FILTERED_TOOLS`     | A comma-separated list of tool names to filter out from being registered.                                                                                                                            | `screenshot,record_video,stop_recording` |
 | `IOS_SIMULATOR_MCP_DEFAULT_OUTPUT_DIR` | Specifies a default directory for output files like screenshots and video recordings. If not set, `~/Downloads` will be used. This can be handy if your agent has limited access to the file system. | `~/Code/awesome-project/tmp`             |
 | `IOS_SIMULATOR_MCP_IDB_PATH`           | Specifies a custom path to the IDB executable. If not set, `idb` will be used (assuming it's in your PATH). Useful if IDB is installed in a non-standard location.                                   | `~/bin/idb` or `/usr/local/bin/idb`      |
+| `IOS_SIMULATOR_MCP_LAYOUT_TYPING`      | Set to `off` to never type on the simulator's keyboard layout: [`ui_type`](#ui_type) then types printable ASCII as US keys and pastes other text, as with idb older than 1.8.0.                     | `off`                                    |
 
 #### Configuration Example
 
